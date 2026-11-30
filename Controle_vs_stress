@@ -1,0 +1,266 @@
+---
+title: "OMICS & Big data"
+format: typst
+editor: visual
+---
+
+{r}
+
+library(gt)
+library(tidyverse)
+df_stress <- tibble(
+  condition = rep(c("Graine Controle (WW)", "Graine Stress (WD)"), each = 5),
+  SUT1      = c(22.33, 22.41, 22.29, 23.045, 21.885, 21.94, 22.375, 22.88, 23.4, 22.38),
+  SWEET15   = c(19.36, 19.03, 19.56, 19.505, 19.175, 18.865, 18.915, 19.36, 19.675, 18.675),
+  TFIIA     = c(22.655, 22.475, 22.82, 22.855, 22.655, 22.405, 22.665, 23.37, 23.01, 22.435)
+) 
+knitr::kable(df_stress)
+
+
+df_stress %>%
+  gt() %>%
+  # 1. Titre et sous-titre professionnels
+  tab_header(
+    title = md("**Données brutes de RT-qPCR (Cycles seuils Ct)**"),
+    subtitle = "Comparaison Contrôle (WW, 80% CC) vs Stress hydrique (WD, 40% CC)"
+  ) %>%
+  # 2. Colorer les lignes correspondant au stress hydrique
+  tab_style(
+    style = list(
+      cell_fill(color = "#FCE4D6"), # Fond orangé/saumon doux
+      cell_text(color = "#9C2B00", weight = "bold") # Texte contrasté
+    ),
+    locations = cells_body(
+      rows = condition == "Stress (WD)"
+    )
+  ) %>%
+  # 3. Ajouter une ligne horizontale épaisse pour séparer les deux groupes
+  tab_style(
+    style = cell_borders(
+      sides = "bottom",
+      color = "#2C3E50",
+      weight = px(2.5)
+    ),
+    locations = cells_body(rows = 5) # Juste après le 5e échantillon contrôle
+  ) %>%
+  # 4. Tracer les bordures internes (grille fine) et formater les décimales
+  opt_table_lines(extent = "all") %>%
+  fmt_number(columns = c(SUT1, SWEET15, TFIIA), decimals = 3)
+
+{r}
+library(tidyverse)
+library(gt)
+
+df_stress_complet <- df_stress %>%
+  mutate(
+    # Étape 1 : Delta Ct
+    dCt_SUT     = SUT1 - TFIIA,
+    dCt_SWEET   = SWEET15 - TFIIA,
+    
+    # Étape 2 : Delta-Delta Ct (on prend la moyenne des lignes 1 à 5)
+    ddCt_SUT    = dCt_SUT - mean(dCt_SUT[1:5]),
+    ddCt_SWEET  = dCt_SWEET - mean(dCt_SWEET[1:5]),
+    
+    # Étape 3 : Expression relative
+    FC_SUT      = 2^(-ddCt_SUT),
+    FC_SWEET    = 2^(-ddCt_SWEET)
+  )
+
+# 2. Mise en forme du tableau complet avec gt
+df_stress_complet %>%
+  gt() %>%
+  tab_header(
+    title = md("**Analyse RT-qPCR complète (Méthode $2^{-\\Delta\\Delta Ct}$)**"),
+    subtitle = "Détail des calculs par réplicat biologique (n=5 par condition)"
+  ) %>%
+  # Regroupement visuel des colonnes par thématique (En-têtes supérieurs)
+  tab_spanner(label = "Ct Bruts", columns = c(SUT1, SWEET15, TFIIA)) %>%
+  tab_spanner(label = "PsSUT1", columns = c(dCt_SUT, ddCt_SUT, FC_SUT)) %>%
+  tab_spanner(label = "PsSWEET15.1", columns = c(dCt_SWEET, ddCt_SWEET, FC_SWEET)) %>%
+  # Renommer proprement les colonnes pour l'affichage
+  cols_label(
+    condition  = "Condition",
+    dCt_SUT    = "ΔCt",
+    ddCt_SUT   = "ΔΔCt",
+    FC_SUT     = "2^-ΔΔCt",
+    dCt_SWEET  = "ΔCt",
+    ddCt_SWEET = "ΔΔCt",
+    FC_SWEET   = "2^-ΔΔCt"
+  ) %>%
+  # Coloration des lignes Stress Hydrique
+  tab_style(
+    style = list(
+      cell_fill(color = "#FCE4D6"),
+      cell_text(color = "#9C2B00", weight = "bold")
+    ),
+    locations = cells_body(rows = condition == "Stress (WD)")
+  ) %>%
+  # Ligne de séparation horizontale entre Contrôle et Stress
+  tab_style(
+    style = cell_borders(sides = "bottom", color = "#2C3E50", weight = px(2.5)),
+    locations = cells_body(rows = 5)
+  ) %>%
+  # Séparateurs verticaux entre les blocs de gènes et formatage à 3 décimales
+  tab_style(
+    style = cell_borders(sides = "right", color = "#BDC3C7", weight = px(1.5)),
+    locations = cells_body(columns = c(TFIIA, FC_SUT))
+  ) %>%
+  opt_table_lines(extent = "all") %>%
+  fmt_number(columns = -condition, decimals = 3)
+
+{r}
+# Calcul des moyennes et écarts-types des Fold Changes (2^-ddCt)
+stats_summary <- df_stress_complet %>%
+  group_by(condition) %>%
+  summarise(
+    Moyenne_SUT   = mean(FC_SUT),
+    SD_SUT        = sd(FC_SUT),
+    Moyenne_SWEET = mean(FC_SWEET),
+    SD_SWEET      = sd(FC_SWEET),
+    .groups = "drop"
+  )
+
+# Mise en forme élégante avec gt
+stats_summary %>%
+  gt() %>%
+  tab_header(
+    title = md("**Synthèse de l'expression relative ($2^{-\\Delta\\Delta Ct}$)**"),
+    subtitle = "Moyennes et écarts-types (SD) par condition (n = 5)"
+  ) %>%
+  tab_spanner(label = "PsSUT1", columns = c(Moyenne_SUT, SD_SUT)) %>%
+  tab_spanner(label = "PsSWEET15.1", columns = c(Moyenne_SWEET, SD_SWEET)) %>%
+  cols_label(
+    condition     = "Condition",
+    Moyenne_SUT   = "Moyenne",
+    SD_SUT        = "Écart-type (SD)",
+    Moyenne_SWEET = "Moyenne",
+    SD_SWEET      = "Écart-type (SD)"
+  ) %>%
+  fmt_number(columns = -condition, decimals = 3)
+
+Les conditions ne sont pas réunies pour réaliser unn test de sutudent : données vraiments restreintes (n=5) et test de normalité shapiro_wilk rejette la normalité des données;
+
+Donc, on fait un test de comparaison de man-witney
+
+Hypothèses de test:Ho: les profils d'expressions entre graînes contrôlees et graines stressés ne sont pas différents
+
+h1: Les profils d'expression entre graîne stressés et graînes controles sont différents
+
+pour psSUtt:
+
+pvalue = 0.54 -> 0.54>> 0.05, pas de rejet Ho, -> les profils d'expression entre SUT15 controle et stressés ne sont pas différntspour SWEET15: 0.055> 0.050 -> pas de rejet
+
+Interprétation : Sous un déficit hydrique modéré (40 % de la capacité au champ) au stade de remplissage (14 JAP), l'expression transcriptionnelle des deux transporteurs de saccharose (PsSUT1 et PsSWEET15.1) est maintenue stable dans la graine, traduisant un mécanisme de préservation de l'approvisionnement en carbone des organes puits en développement.
+
+{r}
+# Vérification des conditions d'application (Shapiro-Wilk par groupe et Fisher)
+shapiro_sut_ctrl   <- shapiro.test(df_stress_complet$dCt_SUT[1:5])$p.value
+shapiro_sut_stress <- shapiro.test(df_stress_complet$dCt_SUT[6:10])$p.value
+var_sut            <- var.test(dCt_SUT ~ condition, data = df_stress_complet)$p.value
+
+shapiro_sweet_ctrl   <- shapiro.test(df_stress_complet$dCt_SWEET[1:5])$p.value
+shapiro_sweet_stress <- shapiro.test(df_stress_complet$dCt_SWEET[6:10])$p.value
+var_sweet            <- var.test(dCt_SWEET ~ condition, data = df_stress_complet)$p.value
+
+# Tests de comparaison (Student bilatéral et Mann-Whitney)
+t_sut      <- t.test(dCt_SUT ~ condition, data = df_stress_complet, var.equal = TRUE)$p.value
+wilcox_sut <- wilcox.test(dCt_SUT ~ condition, data = df_stress_complet)$p.value
+
+t_sweet      <- t.test(dCt_SWEET ~ condition, data = df_stress_complet, var.equal = TRUE)$p.value
+wilcox_sweet <- wilcox.test(dCt_SWEET ~ condition, data = df_stress_complet)$p.value
+
+# Tableau bilan des p-values
+resultats_tests <- data.frame(
+  Gene               = c("PsSUT1", "PsSWEET15.1"),
+  Shapiro_Ctrl       = c(shapiro_sut_ctrl, shapiro_sweet_ctrl),
+  Shapiro_Stress     = c(shapiro_sut_stress, shapiro_sweet_stress),
+  Fisher_Var         = c(var_sut, var_sweet),
+  Student_pval       = c(t_sut, t_sweet),
+  MannWhitney_pval   = c(wilcox_sut, wilcox_sweet)
+)
+
+resultats_tests %>%
+  gt() %>%
+  tab_header(
+    title = md("**Validation statistique sur les valeurs $\\Delta Ct$**"),
+    subtitle = "Vérification des hypothèses et tests de comparaison (seuil α = 0,05)"
+  ) %>%
+  cols_label(
+    Gene             = "Gène",
+    Shapiro_Ctrl     = "Normalité (Ctrl)",
+    Shapiro_Stress   = "Normalité (Stress)",
+    Fisher_Var       = "Égalité variances",
+    Student_pval     = "Test t Student (p)",
+    MannWhitney_pval = "Mann-Whitney (p)"
+  ) %>%
+  fmt_number(columns = -Gene, decimals = 4) %>%
+  # Mise en évidence des p-values < 0.05
+  tab_style(
+    style = list(cell_fill(color = "#D4EFDF"), cell_text(weight = "bold", color = "#145A32")),
+    locations = cells_body(columns = Student_pval, rows = Student_pval < 0.05)
+  )
+
+
+{r}
+
+{r}
+# 1. Préparation des données 
+df_plot <- df_stress_complet %>%
+  select(condition, PsSUT1 = FC_SUT, PsSWEET15.1 = FC_SWEET) %>%
+  pivot_longer(
+    cols = c(PsSUT1, PsSWEET15.1),
+    names_to = "Gene",
+    values_to = "Expression"
+  )
+
+# 2. Calcul des 4 moyennes et écarts-types
+df_plot_summary <- df_plot %>%
+  group_by(Gene, condition) %>%
+  summarise(
+    Moyenne = mean(Expression),
+    SD      = sd(Expression),
+    .groups = "drop"
+  )
+
+# 3. Tracé du graphique (4 barres côte à côte + points individuels)
+ggplot() +
+  geom_col(
+    data = df_plot_summary,
+    aes(x = Gene, y = Moyenne, fill = condition),
+    position = position_dodge(width = 0.75),
+    width = 0.65,
+    color = "black"
+  ) +
+  geom_errorbar(
+    data = df_plot_summary,
+    aes(x = Gene, ymin = Moyenne - SD, ymax = Moyenne + SD, group = condition),
+    position = position_dodge(width = 0.75),
+    width = 0.2
+  ) +
+  geom_point(
+    data = df_plot,
+    aes(x = Gene, y = Expression, group = condition),
+    position = position_jitterdodge(jitter.width = 0.1, dodge.width = 0.75),
+    size = 2.2,
+    alpha = 0.75
+  ) +
+  annotate("text", x = 1, y = 1.45, label = "ns (p = 0,)", fontface = "italic") +
+  annotate("text", x = 2, y = 1.25, label = "* (p = 0,033)", fontface = "bold") +
+  scale_y_continuous(limits = c(0, 1.65), expand = c(0, 0)) +
+  labs(
+    title = "Expression relative dans la graine (14 JAP)",
+    subtitle = "Contrôle (WW) vs Stress hydrique (WD) — Moyenne ± SD (n = 5)",
+    x = NULL,
+    y = expression(paste("Expression relative (", 2^{-Delta*Delta*Ct}, ")")),
+    fill = "Condition"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    axis.text.x = element_text(face = "bold.italic", size = 12, color = "black"),
+    legend.position = "top"
+  )
+
+{r}
+#Détermination de l'intervalle de Confiiance
+t.test(longueur_corne)
+
