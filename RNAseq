@@ -1,0 +1,411 @@
+# ==============================================================================
+# PROJET OMICS & BIG DATA — ANALYSE TRANSCRIPTOMIQUE RNA-SEQ (7 JAP vs 14 JAP)
+# Gènes cibles : PsSUT1 (Psat6g188160) et PsSWEET15.1 (Psat0s3611g0040)
+# ==============================================================================
+
+# 0. Chargement des packages
+# Décommenter la ligne suivante uniquement si un package n'est pas installé :
+# install.packages(c("tidyverse", "gt", "pheatmap", "ggrepel"))
+library(tidyverse)
+library(gt)
+library(pheatmap)
+
+# ==============================================================================
+# 1. IMPORTATION DES DONNÉES RNA-SEQ
+# ==============================================================================
+# Sélection interactive du fichier CSV (ou indiquer le chemin direct entre guillemets)
+df_rnaseq <- read.csv2(file.choose())
+
+# ==============================================================================
+# 2. EXTRACTION ET CLASSIFICATION DES GÈNES CIBLES (CRITÈRES DESEQ2)
+# ==============================================================================
+
+id_SUT1    <- "Psat6g188160"
+id_SWEET15 <- "Psat0s3611g0040"
+
+df_rnaseq_cibles <- df_rnaseq %>%
+  filter(gene %in% c(id_SUT1, id_SWEET15)) %>%
+  mutate(
+    Gene = case_when(
+      gene == id_SUT1    ~ "PsSUT1",
+      gene == id_SWEET15 ~ "PsSWEET15.1"
+    ),
+    # Calcul du Fold Change linéaire (2^log2FC)
+    FoldChange = 2^(log2FoldChange),
+    # Classification selon les seuils standards DESeq2 : |log2FC| >= 1 et padj < 0.05
+    Statut_DEG = case_when(
+      padj < 0.05 & log2FoldChange >=  1 ~ "DEG (Up-régulé à 14 JAP)",
+      padj < 0.05 & log2FoldChange <= -1 ~ "DEG (Down-régulé à 14 JAP)",
+      TRUE                               ~ "Non significatif (Non-DEG)"
+    )
+  ) %>%
+  select(Gene, gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3,
+         baseMean, log2FoldChange, FoldChange, padj, Statut_DEG)
+
+print(df_rnaseq_cibles)
+
+# ==============================================================================
+# 3. TABLEAUX GT (COMPTAGES, SYNTHÈSE ET DIAGNOSTIC DESEQ2)
+# ==============================================================================
+
+# 3.1 Comptages normalisés par réplicat biologique
+tab_comptages <- df_rnaseq_cibles %>%
+  select(Gene, gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  gt() %>%
+  tab_header(
+    title = md("**Comptages normalisés RNA-seq par réplicat biologique**"),
+    subtitle = "Comparaison Stade Embryogénique (7 JAP, SWE) vs Remplissage des réserves (14 JAP, SWS)"
+  ) %>%
+  tab_spanner(label = "7 JAP — Embryogenèse (n = 3)", columns = c(SWE2.3, SWE3.3, SWE6.2)) %>%
+  tab_spanner(label = "14 JAP — Remplissage (n = 3)", columns = c(SWS1.3, SWS5.3, SWS7.3)) %>%
+  cols_label(
+    Gene = "Gène",
+    gene = "ID Génome (v1a)"
+  ) %>%
+  tab_style(
+    style = list(cell_fill(color = "#EBF5FB"), cell_text(color = "#1B4F72", weight = "bold")),
+    locations = cells_body(columns = c(SWS1.3, SWS5.3, SWS7.3))
+  ) %>%
+  tab_style(
+    style = cell_borders(sides = "right", color = "#2C3E50", weight = px(2)),
+    locations = cells_body(columns = c(gene, SWE6.2))
+  ) %>%
+  opt_table_lines(extent = "all") %>%
+  fmt_number(columns = -c(Gene, gene), decimals = 2)
+
+print(tab_comptages)
+
+# 3.2 Synthèse descriptive (Moyennes et écarts-types par stade)
+stats_rnaseq <- df_rnaseq_cibles %>%
+  select(Gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  pivot_longer(cols = -Gene, names_to = "Echantillon", values_to = "Counts") %>%
+  mutate(
+    Stade = ifelse(str_starts(Echantillon, "SWE"), "7 JAP (Embryogenèse)", "14 JAP (Remplissage)")
+  ) %>%
+  group_by(Gene, Stade) %>%
+  summarise(
+    Moyenne_Counts = mean(Counts),
+    SD_Counts      = sd(Counts),
+    .groups = "drop"
+  )
+
+tab_synthese <- stats_rnaseq %>%
+  gt() %>%
+  tab_header(
+    title = md("**Synthèse des niveaux d'expression normalisés (RNA-seq)**"),
+    subtitle = "Moyennes et écarts-types (SD) des comptages normalisés par stade (n = 3)"
+  ) %>%
+  cols_label(
+    Gene           = "Gène",
+    Stade          = "Stade développemental",
+    Moyenne_Counts = "Moyenne (Counts)",
+    SD_Counts      = "Écart-type (SD)"
+  ) %>%
+  fmt_number(columns = c(Moyenne_Counts, SD_Counts), decimals = 2)
+
+print(tab_synthese)
+
+# 3.3 Diagnostic statistique DESeq2
+tab_deseq2 <- df_rnaseq_cibles %>%
+  select(Gene, baseMean, log2FoldChange, FoldChange, padj, Statut_DEG) %>%
+  gt() %>%
+  tab_header(
+    title = md("**Analyse d'expression différentielle (DESeq2 : 14 JAP vs 7 JAP)**"),
+    subtitle = "Critères DEG : |log2FoldChange| ≥ 1 et padj < 0,05 (correction Benjamini-Hochberg)"
+  ) %>%
+  cols_label(
+    Gene           = "Gène",
+    baseMean       = "baseMean",
+    log2FoldChange = "log2(FC)",
+    FoldChange     = "Fold Change (14/7 JAP)",
+    padj           = "p-value ajustée (padj)",
+    Statut_DEG     = "Diagnostic DEG"
+  ) %>%
+  fmt_number(columns = c(baseMean, log2FoldChange, FoldChange), decimals = 3) %>%
+  fmt_scientific(columns = padj, decimals = 2) %>%
+  tab_style(
+    style = list(cell_fill(color = "#D4EFDF"), cell_text(weight = "bold", color = "#145A32")),
+    locations = cells_body(columns = Statut_DEG, rows = padj < 0.05 & abs(log2FoldChange) >= 1)
+  )
+
+print(tab_deseq2)
+
+# ==============================================================================
+# 4. VISUALISATION DES GÈNES CIBLES (BARPLOT & HEATMAP GGPLOT2)
+# ==============================================================================
+
+# 4.1 Graphique en barres avec réplicats individuels
+df_plot_rnaseq <- df_rnaseq_cibles %>%
+  select(Gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  pivot_longer(cols = -Gene, names_to = "Echantillon", values_to = "Counts") %>%
+  mutate(
+    Stade = factor(
+      ifelse(str_starts(Echantillon, "SWE"), "7 JAP (Embryogenèse)", "14 JAP (Remplissage)"),
+      levels = c("7 JAP (Embryogenèse)", "14 JAP (Remplissage)")
+    )
+  )
+
+graph_barplot <- ggplot() +
+  geom_col(
+    data = stats_rnaseq,
+    aes(x = factor(Stade, levels = c("7 JAP (Embryogenèse)", "14 JAP (Remplissage)")),
+        y = Moyenne_Counts, fill = Stade),
+    width = 0.6,
+    color = "black"
+  ) +
+  geom_errorbar(
+    data = stats_rnaseq,
+    aes(x = factor(Stade, levels = c("7 JAP (Embryogenèse)", "14 JAP (Remplissage)")),
+        ymin = pmax(0, Moyenne_Counts - SD_Counts), ymax = Moyenne_Counts + SD_Counts),
+    width = 0.2
+  ) +
+  geom_point(
+    data = df_plot_rnaseq,
+    aes(x = Stade, y = Counts),
+    position = position_jitter(width = 0.08, seed = 42),
+    size = 2.4,
+    alpha = 0.8
+  ) +
+  facet_wrap(~ Gene, scales = "free_y") +
+  scale_fill_manual(values = c("7 JAP (Embryogenèse)" = "#F5B041", "14 JAP (Remplissage)" = "#2E86C1")) +
+  labs(
+    title = "Dynamique d'expression de PsSUT1 et PsSWEET15.1 au cours du développement",
+    subtitle = "Comptages normalisés RNA-seq : 7 JAP (Embryogenèse) vs 14 JAP (Remplissage) — Moyenne ± SD (n = 3)",
+    x = NULL,
+    y = "Comptages normalisés (Normalized Counts)",
+    fill = "Stade"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    strip.text = element_text(face = "bold.italic", size = 11),
+    strip.background = element_rect(fill = "#F2F4F4", color = "black"),
+    axis.text.x = element_text(face = "bold", size = 9.5, color = "black"),
+    legend.position = "none"
+  )
+
+print(graph_barplot)
+ggsave("Figure_RNAseq_Barplot_Cibles.png", plot = graph_barplot, width = 8, height = 4.5, dpi = 300)
+
+# 4.2 Heatmap ciblée (ggplot2 avec Z-score et comptages affichés)
+graph_heatmap_cibles <- df_rnaseq_cibles %>%
+  select(Gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  pivot_longer(cols = -Gene, names_to = "Echantillon", values_to = "Counts") %>%
+  group_by(Gene) %>%
+  mutate(Z_score = as.numeric(scale(Counts))) %>%
+  ungroup() %>%
+  mutate(
+    Echantillon = factor(Echantillon, levels = c("SWE2.3", "SWE3.3", "SWE6.2", "SWS1.3", "SWS5.3", "SWS7.3")),
+    Stade = ifelse(str_starts(Echantillon, "SWE"), "7 JAP (Embryogenèse)", "14 JAP (Remplissage)")
+  ) %>%
+  ggplot(aes(x = Echantillon, y = Gene, fill = Z_score)) +
+  geom_tile(color = "white", linewidth = 1.2) +
+  geom_text(aes(label = round(Counts, 0)), color = "black", size = 3.8, fontface = "bold") +
+  facet_grid(~ Stade, scales = "free_x", space = "free_x") +
+  scale_fill_gradient2(
+    low = "#2E86C1",
+    mid = "#F8F9F9",
+    high = "#E74C3C",
+    midpoint = 0,
+    name = "Z-score\n(Expression)"
+  ) +
+  labs(
+    title = "Profil d'expression transcriptomique (Heatmap RNA-seq)",
+    subtitle = "Couleur : Z-score par gène | Valeurs affichées : comptages normalisés",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    axis.text.y = element_text(face = "bold.italic", size = 11, color = "black"),
+    axis.text.x = element_text(face = "bold", size = 9.5, color = "black"),
+    strip.text = element_text(face = "bold", size = 10),
+    strip.background = element_rect(fill = "#EAEDED", color = NA),
+    panel.grid = element_blank()
+  )
+
+print(graph_heatmap_cibles)
+ggsave("Figure_RNAseq_Heatmap_Cibles.png", plot = graph_heatmap_cibles, width = 7, height = 3.5, dpi = 300)
+
+# ==============================================================================
+# 5. HEATMAPS PHEATMAP (TOP 20 DEGs + TRANSCRIPTOME GLOBAL)
+# ==============================================================================
+
+annotation_col <- data.frame(
+  Stade = rep(c("7 JAP (Embryogenèse)", "14 JAP (Remplissage)"), each = 3),
+  row.names = c("SWE2.3", "SWE3.3", "SWE6.2", "SWS1.3", "SWS5.3", "SWS7.3")
+)
+
+ann_colors <- list(
+  Stade = c("7 JAP (Embryogenèse)" = "#F5B041", "14 JAP (Remplissage)" = "#2E86C1")
+)
+
+# 5.1 Top 20 des DEGs les plus significatifs + nos 2 gènes cibles
+top_genes <- df_rnaseq %>%
+  filter(!is.na(padj)) %>%
+  arrange(padj) %>%
+  slice_head(n = 20) %>%
+  bind_rows(df_rnaseq %>% filter(gene %in% c(id_SUT1, id_SWEET15))) %>%
+  distinct(gene, .keep_all = TRUE)
+
+mat_rnaseq <- top_genes %>%
+  select(gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  column_to_rownames("gene") %>%
+  as.matrix()
+
+pheatmap(
+  mat_rnaseq,
+  scale = "row",
+  cluster_cols = FALSE,
+  annotation_col = annotation_col,
+  annotation_colors = ann_colors,
+  color = colorRampPalette(c("#2E86C1", "white", "#E74C3C"))(100),
+  main = "Heatmap des gènes différentiellement exprimés (7 JAP vs 14 JAP)",
+  fontsize_row = 8,
+  border_color = "white",
+  filename = "Figure_RNAseq_Heatmap_Top20.png",
+  width = 8,
+  height = 5.5
+)
+
+# 5.2 Transcriptome global exprimé (n = 30 676 gènes à variance non nulle)
+mat_transcriptome <- df_rnaseq %>%
+  filter(!is.na(log2FoldChange)) %>%
+  arrange(desc(log2FoldChange)) %>%
+  select(gene, SWE2.3, SWE3.3, SWE6.2, SWS1.3, SWS5.3, SWS7.3) %>%
+  column_to_rownames("gene") %>%
+  as.matrix()
+
+mat_transcriptome <- mat_transcriptome[apply(mat_transcriptome, 1, sd) > 0, ]
+
+pheatmap(
+  mat_transcriptome,
+  scale = "row",
+  cluster_rows = FALSE,
+  cluster_cols = TRUE,
+  show_rownames = FALSE,
+  annotation_col = annotation_col,
+  annotation_colors = ann_colors,
+  color = colorRampPalette(c("#2166AC", "#F7F7F7", "#B2182B"))(100),
+  main = paste0("Transcriptome global de la graine de pois (n = ", nrow(mat_transcriptome), " gènes)"),
+  fontsize = 9.5,
+  filename = "Figure_RNAseq_Heatmap_Globale.png",
+  width = 8,
+  height = 6.5
+)
+
+# ==============================================================================
+# 6. VOLCANO PLOT (14 JAP vs 7 JAP) + EXPORT DES DEGs
+# ==============================================================================
+
+seuil_padj <- 0.05
+seuil_lfc  <- 1
+plafond    <- 50  # Plafond visuel pour l'axe -log10(padj)
+
+# 6.1 Préparation des données et classification DEG
+df_volcano <- df_rnaseq %>%
+  filter(!is.na(padj), !is.na(log2FoldChange)) %>%
+  mutate(
+    Statut = case_when(
+      padj < seuil_padj & log2FoldChange >=  seuil_lfc ~ "Induit à 14 JAP",
+      padj < seuil_padj & log2FoldChange <= -seuil_lfc ~ "Réprimé à 14 JAP",
+      TRUE                                             ~ "Non significatif"
+    ),
+    Statut     = factor(Statut, levels = c("Induit à 14 JAP", "Réprimé à 14 JAP", "Non significatif")),
+    padj_corr  = ifelse(padj == 0, min(padj[padj > 0]), padj),
+    mlog10     = -log10(padj_corr),
+    mlog10_aff = pmin(mlog10, plafond)
+  )
+
+# 6.2 Comptage des DEGs et export CSV
+n_total <- nrow(df_volcano)
+n_up    <- sum(df_volcano$Statut == "Induit à 14 JAP")
+n_down  <- sum(df_volcano$Statut == "Réprimé à 14 JAP")
+cat("Gènes testés :", n_total, "| Induits :", n_up, "| Réprimés :", n_down, "\n")
+
+write.csv2(
+  df_volcano %>% filter(Statut != "Non significatif") %>% arrange(padj),
+  "liste_DEG_14JAP_vs_7JAP.csv",
+  row.names = FALSE
+)
+
+# 6.3 Extraction des étiquettes pour PsSUT1 et PsSWEET15.1
+cibles_volcano <- df_volcano %>%
+  filter(gene %in% c(id_SUT1, id_SWEET15)) %>%
+  mutate(
+    Gene = case_when(
+      gene == id_SUT1    ~ "PsSUT1",
+      gene == id_SWEET15 ~ "PsSWEET15.1"
+    ),
+    Etiquette = paste0(
+      Gene, "\nlog2FC = ", round(log2FoldChange, 2),
+      " ; padj = ", format(padj, scientific = TRUE, digits = 2)
+    )
+  )
+
+# 6.4 Tracé et sauvegarde haute résolution du Volcano Plot
+lim_x <- ceiling(max(abs(df_volcano$log2FoldChange))) + 0.5
+
+graph_volcano <- ggplot(df_volcano, aes(x = log2FoldChange, y = mlog10_aff, color = Statut)) +
+  geom_point(alpha = 0.5, size = 1.1) +
+  geom_vline(xintercept = c(-seuil_lfc, seuil_lfc), linetype = "dashed", color = "grey30") +
+  geom_hline(yintercept = -log10(seuil_padj), linetype = "dashed", color = "grey30") +
+  geom_point(
+    data = cibles_volcano,
+    aes(x = log2FoldChange, y = mlog10_aff),
+    inherit.aes = FALSE,
+    shape = 21,
+    size = 4,
+    fill = "#F4D03F",
+    color = "black",
+    stroke = 1.2
+  ) +
+  scale_color_manual(values = c(
+    "Induit à 14 JAP"  = "#C0392B",
+    "Réprimé à 14 JAP" = "#2E86C1",
+    "Non significatif" = "grey70"
+  )) +
+  scale_x_continuous(limits = c(-lim_x, lim_x)) +
+  labs(
+    title    = "Gènes différentiellement exprimés : 14 JAP vs 7 JAP (DESeq2)",
+    subtitle = paste0(n_up, " gènes induits et ", n_down, " réprimés sur ", n_total,
+                      " testés (padj < ", seuil_padj, " et |log2FC| ≥ ", seuil_lfc, ")"),
+    x        = "log2 Fold Change (14 JAP / 7 JAP)",
+    y        = expression(-log[10](padj)),
+    color    = NULL,
+    caption  = paste0("Axe vertical plafonné à ", plafond, ". Traits pointillés : seuils.")
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    plot.title      = element_text(face = "bold", size = 12),
+    legend.position = "bottom",
+    plot.margin     = margin(t = 12, r = 15, b = 12, l = 15, unit = "pt")
+  )
+
+if (requireNamespace("ggrepel", quietly = TRUE)) {
+  graph_volcano <- graph_volcano +
+    ggrepel::geom_text_repel(
+      data = cibles_volcano,
+      aes(x = log2FoldChange, y = mlog10_aff, label = Etiquette),
+      inherit.aes = FALSE,
+      fontface = "bold.italic",
+      size = 3.6,
+      box.padding = 1,
+      min.segment.length = 0,
+      seed = 1
+    )
+} else {
+  graph_volcano <- graph_volcano +
+    geom_text(
+      data = cibles_volcano,
+      aes(x = log2FoldChange, y = mlog10_aff, label = Etiquette),
+      inherit.aes = FALSE,
+      fontface = "bold.italic",
+      size = 3.6,
+      vjust = -0.8
+    )
+}
+
+print(graph_volcano)
+ggsave("Figure_RNAseq_Volcano_Plot.png", plot = graph_volcano, width = 8, height = 6, dpi = 300)
