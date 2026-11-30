@@ -1,0 +1,225 @@
+=======
+  # PROJET OMICS & BIG DATA — ANALYSE RT-qPCR TISSULAIRE (TÉGUMENT vs EMBRYON)
+  # Gènes étudiés : PsSUT1 et PsSWEET15.1 (Normalisation : PsTFIIA)
+  # ==============================================================================
+
+# 0. Chargement des packages
+library(tidyverse)
+library(gt)
+
+# ==============================================================================
+# 1. IMPORTATION DES DONNÉES BRUTES (Cycles seuils Ct)
+# ==============================================================================
+
+df_tissus <- tibble(
+  condition = rep(c("Tegument", "Embryon"), each = 5),
+  SUT1      = c(22.835, 24.63, 21.59, 22.15, 22.695, 21.02, 23.42, 22.735, 22.69, 21.415),
+  SWEET15   = c(15.6, 16.57, 13.47, 13.54, 14.12, 28.795, 28.98, 31.225, 25.585, 29.71),
+  TFIIA     = c(22.36, 23.395, 21.055, 20.97, 21.16, 23.85, 24.575, 24.435, 25.14, 23.92)
+)
+
+tab_ct_tissus <- df_tissus %>%
+  gt() %>%
+  tab_header(
+    title = md("**Données brutes de RT-qPCR (Cycles seuils Ct)**"),
+    subtitle = "Comparaison Tégument (tissu maternel) vs Embryon (tissu filial)"
+  ) %>%
+  tab_style(
+    style = list(
+      cell_fill(color = "#E8F8F5"),
+      cell_text(color = "#0E6251", weight = "bold")
+    ),
+    locations = cells_body(rows = condition == "Embryon")
+  ) %>%
+  tab_style(
+    style = cell_borders(sides = "bottom", color = "#2C3E50", weight = px(2.5)),
+    locations = cells_body(rows = 5)
+  ) %>%
+  opt_table_lines(extent = "all") %>%
+  fmt_number(columns = c(SUT1, SWEET15, TFIIA), decimals = 3)
+
+print(tab_ct_tissus)
+
+# ==============================================================================
+# 2. CALCULS DE NORMALISATION (MÉTHODE LIVAK : 2^-DeltaDeltaCt)
+# ==============================================================================
+
+df_tissus_complet <- df_tissus %>%
+  mutate(
+    # Étape 1 : Normalisation par TFIIA (Delta Ct)
+    dCt_SUT     = SUT1 - TFIIA,
+    dCt_SWEET   = SWEET15 - TFIIA,
+    
+    # Étape 2 : Calibration sur la moyenne des 5 réplicats Tégument [1:5] (Delta-Delta Ct)
+    ddCt_SUT    = dCt_SUT - mean(dCt_SUT[1:5]),
+    ddCt_SWEET  = dCt_SWEET - mean(dCt_SWEET[1:5]),
+    
+    # Étape 3 : Expression relative (Fold Change)
+    FC_SUT      = 2^(-ddCt_SUT),
+    FC_SWEET    = 2^(-ddCt_SWEET)
+  )
+
+tab_complet_tissus <- df_tissus_complet %>%
+  gt() %>%
+  tab_header(
+    title = md("**Tableau analytique complet (Méthode 2^-ΔΔCt)**"),
+    subtitle = "Détail des calculs ligne par ligne (calibré sur le Tégument, n = 5)"
+  ) %>%
+  tab_spanner(label = "Ct Bruts", columns = c(SUT1, SWEET15, TFIIA)) %>%
+  tab_spanner(label = "PsSUT1", columns = c(dCt_SUT, ddCt_SUT, FC_SUT)) %>%
+  tab_spanner(label = "PsSWEET15.1", columns = c(dCt_SWEET, ddCt_SWEET, FC_SWEET)) %>%
+  cols_label(
+    condition  = "Tissu",
+    dCt_SUT    = "ΔCt",
+    ddCt_SUT   = "ΔΔCt",
+    FC_SUT     = "2^-ΔΔCt",
+    dCt_SWEET  = "ΔCt",
+    ddCt_SWEET = "ΔΔCt",
+    FC_SWEET   = "2^-ΔΔCt"
+  ) %>%
+  tab_style(
+    style = list(
+      cell_fill(color = "#E8F8F5"),
+      cell_text(color = "#0E6251", weight = "bold")
+    ),
+    locations = cells_body(rows = condition == "Embryon")
+  ) %>%
+  tab_style(
+    style = cell_borders(sides = "bottom", color = "#2C3E50", weight = px(2.5)),
+    locations = cells_body(rows = 5)
+  ) %>%
+  opt_table_lines(extent = "all") %>%
+  fmt_number(columns = -condition, decimals = 4)
+
+print(tab_complet_tissus)
+
+# ==============================================================================
+# 3. SYNTHÈSE DESCRIPTIVE (MOYENNES ± ÉCARTS-TYPES DES FOLD CHANGES)
+# ==============================================================================
+
+stats_tissus <- df_tissus_complet %>%
+  group_by(condition) %>%
+  summarise(
+    Moyenne_SUT   = mean(FC_SUT),
+    SD_SUT        = sd(FC_SUT),
+    Moyenne_SWEET = mean(FC_SWEET),
+    SD_SWEET      = sd(FC_SWEET),
+    .groups = "drop"
+  )
+
+tab_synthese_tissus <- stats_tissus %>%
+  gt() %>%
+  tab_header(
+    title = md("**Synthèse de l'expression relative (2^-ΔΔCt)**"),
+    subtitle = "Moyennes et écarts-types (SD) par compartiment tissulaire"
+  ) %>%
+  tab_spanner(label = "PsSUT1", columns = c(Moyenne_SUT, SD_SUT)) %>%
+  tab_spanner(label = "PsSWEET15.1", columns = c(Moyenne_SWEET, SD_SWEET)) %>%
+  cols_label(
+    condition     = "Tissu",
+    Moyenne_SUT   = "Moyenne",
+    SD_SUT        = "Écart-type (SD)",
+    Moyenne_SWEET = "Moyenne",
+    SD_SWEET      = "Écart-type (SD)"
+  ) %>%
+  fmt_number(columns = -condition, decimals = 4)
+
+print(tab_synthese_tissus)
+
+# ==============================================================================
+# 4. TESTS STATISTIQUES (SHAPIRO-WILK & MANN-WHITNEY-WILCOXON)
+# ==============================================================================
+
+tests_tissus <- tibble(
+  Gene             = c("PsSUT1", "PsSWEET15.1"),
+  Shapiro_Tegument = c(
+    shapiro.test(df_tissus_complet$dCt_SUT[1:5])$p.value,
+    shapiro.test(df_tissus_complet$dCt_SWEET[1:5])$p.value
+  ),
+  Shapiro_Embryon  = c(
+    shapiro.test(df_tissus_complet$dCt_SUT[6:10])$p.value,
+    shapiro.test(df_tissus_complet$dCt_SWEET[6:10])$p.value
+  ),
+  MannWhitney_pval = c(
+    wilcox.test(dCt_SUT ~ condition, data = df_tissus_complet)$p.value,
+    wilcox.test(dCt_SWEET ~ condition, data = df_tissus_complet)$p.value
+  )
+)
+
+tab_tests_tissus <- tests_tissus %>%
+  gt() %>%
+  tab_header(
+    title = md("**Tests non-paramétriques sur les valeurs ΔCt**"),
+    subtitle = "Comparaison Tégument vs Embryon (Mann-Whitney-Wilcoxon, α = 0,05)"
+  ) %>%
+  cols_label(
+    Gene             = "Gène",
+    Shapiro_Tegument = "Shapiro (Tégument)",
+    Shapiro_Embryon  = "Shapiro (Embryon)",
+    MannWhitney_pval = "Mann-Whitney (p-value)"
+  ) %>%
+  fmt_number(columns = -Gene, decimals = 4) %>%
+  tab_style(
+    style = list(cell_fill(color = "#D4EFDF"), cell_text(weight = "bold", color = "#145A32")),
+    locations = cells_body(columns = MannWhitney_pval, rows = MannWhitney_pval < 0.05)
+  )
+
+print(tab_tests_tissus)
+
+# ==============================================================================
+# 5. VISUALISATION GRAPHIQUE (GGPLOT2)
+# ==============================================================================
+
+df_plot_tissus <- df_tissus_complet %>%
+  select(condition, PsSUT1 = FC_SUT, PsSWEET15.1 = FC_SWEET) %>%
+  pivot_longer(cols = c(PsSUT1, PsSWEET15.1), names_to = "Gene", values_to = "Expression")
+
+df_summary_tissus <- df_plot_tissus %>%
+  group_by(Gene, condition) %>%
+  summarise(
+    Moyenne = mean(Expression),
+    SD      = sd(Expression),
+    .groups = "drop"
+  )
+
+graph_tissus <- ggplot() +
+  geom_col(
+    data = df_summary_tissus,
+    aes(x = condition, y = Moyenne, fill = condition),
+    width = 0.6,
+    color = "black",
+    linewidth = 0.4
+  ) +
+  geom_errorbar(
+    data = df_summary_tissus,
+    aes(x = condition, ymin = pmax(0, Moyenne - SD), ymax = Moyenne + SD),
+    width = 0.2,
+    linewidth = 0.5
+  ) +
+  geom_jitter(
+    data = df_plot_tissus,
+    aes(x = condition, y = Expression),
+    width = 0.1,
+    size = 2.2,
+    alpha = 0.75,
+    color = "#1C2833"
+  ) +
+  facet_wrap(~ Gene, scales = "free_y") +
+  scale_fill_manual(values = c("Tegument" = "#85929E", "Embryon" = "#48C9B0")) +
+  labs(
+    title = "Expression relative de PsSUT1 et PsSWEET15.1 selon le compartiment",
+    subtitle = "Tégument (maternel) vs Embryon (filial) — Mann-Whitney : p = 0,0079 (**)",
+    x = NULL,
+    y = expression(paste("Expression relative (", 2^{-Delta*Delta*Ct}, ")")),
+    fill = "Compartiment"
+  ) +
+  theme_classic(base_size = 11) +
+  theme(
+    plot.title = element_text(face = "bold", size = 12),
+    strip.text = element_text(face = "bold.italic", size = 11),
+    strip.background = element_rect(fill = "#F2F4F4", color = "black"),
+    axis.text.x = element_text(face = "bold", size = 10, color = "black"),
+    legend.position = "none"
+  )
+
+print(graph_tissus)
